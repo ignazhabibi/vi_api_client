@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Collection, Mapping
 from datetime import date
@@ -29,6 +30,8 @@ from .models import (
     command_map_of,
 )
 from .validation import validate_json_value
+
+_LOGGER = logging.getLogger(__name__)
 
 # Keys that indicate complex data structures which should NOT be flattened.
 COMPLEX_DATA_INDICATORS = {
@@ -403,6 +406,18 @@ def validate_feature_entry(api_feature: dict[str, Any]) -> ValidatedApiFeature:
         raise ViResponseError(
             "Feature name must be a non-empty string (no valid feature name)"
         )
+    try:
+        return _validate_named_feature_entry(api_feature_name, api_feature)
+    except ViResponseError as error:
+        raise ViResponseError(
+            f"{error} (feature '{api_feature_name}')"
+        ) from error.__cause__
+
+
+def _validate_named_feature_entry(
+    api_feature_name: str, api_feature: dict[str, Any]
+) -> ValidatedApiFeature:
+    """Validate the remaining fields of one API feature with a known name."""
     raw_properties = api_feature.get("properties")
     if not isinstance(raw_properties, dict):
         raise ViResponseError("Feature properties must be an object")
@@ -433,7 +448,7 @@ def validate_feature_entry(api_feature: dict[str, Any]) -> ValidatedApiFeature:
         commands,
         is_enabled,
         is_ready,
-        _parse_deprecation(api_feature.get("deprecated")),
+        _parse_deprecation(api_feature.get("deprecated"), api_feature_name),
     )
 
 
@@ -441,15 +456,20 @@ def validate_feature_entry(api_feature: dict[str, Any]) -> ValidatedApiFeature:
 _ISO_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _parse_deprecation(value: object) -> FeatureDeprecation | None:
+def _parse_deprecation(
+    value: object, api_feature_name: str
+) -> FeatureDeprecation | None:
     """Return the removal notice of one API feature, if it reports one.
 
     The info text is passed on verbatim; the library neither reads a
     replacement name out of it nor maps old feature names to new ones.
+    An empty or whitespace-only ``removalDate`` is treated as absent, and an
+    unparseable ``removalDate`` string falls back to ``None`` with a debug log
+    instead of failing the feature read.
 
     Raises:
-        ViResponseError: If the notice is not an object, a known field is not
-            a string, or the removal date is not an ISO calendar date.
+        ViResponseError: If the notice is not an object or a known field is
+            not a string.
     """
     if value is None:
         return None
@@ -466,14 +486,18 @@ def _parse_deprecation(value: object) -> FeatureDeprecation | None:
         raise ViResponseError("Feature deprecated.info must be a string")
     removal_date: date | None = None
     if removal_date_text is not None:
-        try:
-            if not _ISO_DATE_PATTERN.fullmatch(removal_date_text):
-                raise ValueError(removal_date_text)
-            removal_date = date.fromisoformat(removal_date_text)
-        except ValueError as error:
-            raise ViResponseError(
-                "Feature deprecated.removalDate must be an ISO date (YYYY-MM-DD)"
-            ) from error
+        normalized_date = removal_date_text.strip()
+        if normalized_date:
+            try:
+                if not _ISO_DATE_PATTERN.fullmatch(normalized_date):
+                    raise ValueError(removal_date_text)
+                removal_date = date.fromisoformat(normalized_date)
+            except ValueError:
+                _LOGGER.debug(
+                    "Ignoring unparseable deprecated.removalDate %r for feature %s",
+                    removal_date_text,
+                    api_feature_name,
+                )
     return FeatureDeprecation(removal_date=removal_date, info=info)
 
 

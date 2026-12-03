@@ -1,5 +1,6 @@
 """Tests for the removal notice the API reports for an API feature."""
 
+import logging
 from dataclasses import replace
 from datetime import date
 from typing import Any
@@ -127,6 +128,16 @@ def test_deprecated_api_feature_without_properties_yields_no_flat_feature():
             id="missing-removal-date",
         ),
         pytest.param(
+            {"removalDate": "", "info": "Not used anymore"},
+            FeatureDeprecation(None, "Not used anymore"),
+            id="empty-removal-date",
+        ),
+        pytest.param(
+            {"removalDate": "   ", "info": "Not used anymore"},
+            FeatureDeprecation(None, "Not used anymore"),
+            id="whitespace-removal-date",
+        ),
+        pytest.param(
             {"removalDate": "2027-03-31"},
             FeatureDeprecation(date(2027, 3, 31), None),
             id="missing-info",
@@ -139,12 +150,45 @@ def test_deprecated_api_feature_without_properties_yields_no_flat_feature():
         ),
     ],
 )
-def test_notice_fields_are_optional_and_unknown_keys_are_ignored(deprecated, expected):
+def test_notice_fields_are_optional_and_unknown_keys_are_ignored(
+    deprecated, expected, caplog
+):
     # Act: Parse an API feature with the given notice.
-    (feature,) = api_feature_to_flat_features(_api_feature(deprecated))
+    with caplog.at_level(logging.DEBUG, logger="vi_api_client.parsing"):
+        (feature,) = api_feature_to_flat_features(_api_feature(deprecated))
 
-    # Assert: Missing fields are None and the info text is passed on verbatim.
+    # Assert: Missing or blank dates become None silently and info stays verbatim.
     assert feature.deprecation == expected
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    "removal_date",
+    [
+        pytest.param("15.09.2024", id="local-date-format"),
+        pytest.param("2024-02-30", id="impossible-date"),
+        pytest.param("2024-09-15T00:00:00Z", id="date-with-time"),
+        pytest.param("20240915", id="compact-date"),
+        pytest.param("TBD", id="free-text"),
+    ],
+)
+def test_unparseable_removal_date_falls_back_to_none_and_logs_debug(
+    removal_date, caplog
+):
+    # Arrange: A deprecation notice whose removalDate string is not YYYY-MM-DD.
+    deprecated = {"removalDate": removal_date, "info": "Not used anymore"}
+
+    # Act: Parse the API feature while capturing debug logs.
+    with caplog.at_level(logging.DEBUG, logger="vi_api_client.parsing"):
+        (feature,) = api_feature_to_flat_features(_api_feature(deprecated))
+
+    # Assert: Parsing succeeds with removal_date=None and logs feature + raw value.
+    assert feature.deprecation == FeatureDeprecation(None, "Not used anymore")
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.levelno == logging.DEBUG
+    assert "heating.old.feature" in record.message
+    assert repr(removal_date) in record.message
 
 
 @pytest.mark.parametrize(
@@ -159,32 +203,13 @@ def test_notice_fields_are_optional_and_unknown_keys_are_ignored(deprecated, exp
             id="numeric-removal-date",
         ),
         pytest.param({"info": 5}, "info must be a string", id="numeric-info"),
-        pytest.param(
-            {"removalDate": "15.09.2024"},
-            "removalDate must be an ISO date",
-            id="local-date-format",
-        ),
-        pytest.param(
-            {"removalDate": "2024-02-30"},
-            "removalDate must be an ISO date",
-            id="impossible-date",
-        ),
-        pytest.param(
-            {"removalDate": "2024-09-15T00:00:00Z"},
-            "removalDate must be an ISO date",
-            id="date-with-time",
-        ),
-        pytest.param(
-            {"removalDate": "20240915"},
-            "removalDate must be an ISO date",
-            id="compact-date",
-        ),
     ],
 )
 def test_malformed_notices_fail_loudly(deprecated, message):
-    # Act and assert: A known field with the wrong shape is a contract error.
-    with pytest.raises(ViResponseError, match=message):
+    # Act and assert: A known field with the wrong type fails with the feature name.
+    with pytest.raises(ViResponseError, match=message) as exc_info:
         api_feature_to_flat_features(_api_feature(deprecated))
+    assert "heating.old.feature" in str(exc_info.value)
 
 
 def test_schedule_and_its_other_properties_carry_the_notice():
