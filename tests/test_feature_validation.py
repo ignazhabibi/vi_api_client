@@ -223,8 +223,10 @@ from vi_api_client.parsing import api_feature_to_flat_features
 )
 def test_feature_parsing_rejects_malformed_known_fields(feature, message):
     """Malformed known fields fail before a feature is flattened."""
-    with pytest.raises(ViResponseError, match=message):
+    with pytest.raises(ViResponseError, match=message) as exc_info:
         api_feature_to_flat_features(feature)
+    if isinstance(feature.get("feature"), str) and feature["feature"]:
+        assert f"(feature '{feature['feature']}')" in str(exc_info.value)
 
 
 async def test_live_feature_read_rejects_malformed_features(vi_client, mock_responses):

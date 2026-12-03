@@ -203,11 +203,13 @@ passed, so treat the date as an announcement. The notice takes part in
 command-updated snapshot of `set_feature`, and is not redacted because it
 carries no installation, gateway, or device identifier.
 
-When present, `deprecated` must be an object, `removalDate` an ISO calendar
-date string (`YYYY-MM-DD`), and `info` a string; a violation raises
-`ViResponseError`. A missing field becomes `None`, and unknown additional
-keys are ignored. The command flag `isDeprecated` is validated but neither
-stored nor exposed.
+When present, `deprecated` must be an object, and `removalDate` and `info`, if
+present, must be strings; a type violation raises `ViResponseError`.
+`removalDate` is parsed as an ISO calendar date (`YYYY-MM-DD`). A missing,
+empty, or whitespace-only `removalDate` becomes `None`; an unparseable string
+also becomes `None` and is logged at debug level instead of failing the read.
+A missing `info` becomes `None`, and unknown additional keys are ignored. The
+command flag `isDeprecated` is validated but neither stored nor exposed.
 
 ## FeatureConstraints
 
